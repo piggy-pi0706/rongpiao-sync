@@ -1208,6 +1208,8 @@
       S._t1merged=true;
       if(t1cnt>0) save();
     }
+    // 一次性迁移：历史跨天计时按自然日拆分归属（修复整段时长全算到结束日的问题）
+    if(!S._crossDayMigrated){ migrateCrossDaySessions(); S._crossDayMigrated=true; save(); }
   }
   function save(){
     try{ localStorage.setItem(KEY,JSON.stringify(S)); }catch(e){ alert("保存失败，可能本地存储已满（录音较占空间，建议导出备份后清理）。"); }
@@ -1340,8 +1342,8 @@
       if(f==="prep"&&isThesis) return;
       if(f==="thesis"&&!isThesis) return;
       shown++;
-      var d=new Date(s.ts);
-      var ds=todayStr(d)+" "+("0"+d.getHours()).slice(-2)+":"+("0"+d.getMinutes()).slice(-2);
+      var d=new Date(sessStart(s));
+      var ds=sessDay(s)+" "+("0"+d.getHours()).slice(-2)+":"+("0"+d.getMinutes()).slice(-2);
       rows+='<div class="tc-item">'+
         '<span class="tc-dot '+(isThesis?"thesis":"prep")+'"></span>'+
         '<div class="tc-main"><div class="tc-label">'+esc(s.label||"专注学习")+'</div><div class="tc-date">'+ds+'</div></div>'+
@@ -1387,7 +1389,12 @@
   function renderStudyClock(){
     var svg=document.getElementById("studyClock"); if(!svg)return;
     var tkey=clockDateStr();
-    var sessions=(S.study.sessions||[]).filter(function(s){ return todayStr(new Date(s.ts||Date.now()))===tkey; }).sort(function(a,b){return (a.ts||0)-(b.ts||0);});
+    var dayStart=new Date(tkey+"T00:00:00").getTime(), dayEnd=dayStart+86400000;
+    // 按片段归属日筛选；把每段起止裁剪到当天 00:00~24:00 再转成当天分钟数
+    var sessions=(S.study.sessions||[]).filter(function(s){ return sessDay(s)===tkey; }).map(function(s){
+      var a=Math.max(sessStart(s),dayStart), b=Math.min(sessEnd(s),dayEnd);
+      return {s:s,a:a,b:b,startMin:(a-dayStart)/60000,endMin:(b-dayStart)/60000};
+    }).filter(function(x){ return x.b>x.a; }).sort(function(x,y){return x.a-y.a;});
     var cx=50,cy=50;
     var isToday=tkey===todayStr();
     var dateLabel=clockDateLabel();
@@ -1398,16 +1405,8 @@
     if(tip)tip.textContent="钟表盘按"+fullLabel+"每次计时的起止时间绘制，上午/下午用不同颜色区分。";
     // 图例悬停提示：汇总所选日期上午/下午各自的学习总时长
     var amSec=0, pmSec=0;
-    sessions.forEach(function(s){
-      var endMs=s.ts||Date.now();
-      var startMs=endMs-(s.sec||0)*1000;
-      if(todayStr(new Date(startMs))!==tkey) startMs=new Date(tkey+"T00:00:00").getTime();
-      var endD=new Date(endMs), startD=new Date(startMs);
-      var endMin=endD.getHours()*60+endD.getMinutes()+endD.getSeconds()/60;
-      var startMin=startD.getHours()*60+startD.getMinutes()+startD.getSeconds()/60;
-      if(startMin<0) startMin=0; if(endMin>1440) endMin=1440;
-      if(endMin<=startMin) return;
-      splitDaySegments(startMin,endMin).forEach(function(seg){
+    sessions.forEach(function(x){
+      splitDaySegments(x.startMin,x.endMin).forEach(function(seg){
         var m=seg.amEnd-seg.amStart;
         if(seg.pm) pmSec+=Math.round(m*60); else amSec+=Math.round(m*60);
       });
@@ -1442,19 +1441,9 @@
       svg.innerHTML=html;
       return;
     }
-    // 绘制每段学习弧（按起止时间，跨中午自动分段到内/外圈）
-    // 注意：session.ts 记录的是计时结束时刻，真实开始时间 = ts - sec
-    sessions.forEach(function(s){
-      var endMs=s.ts||Date.now();
-      var startMs=endMs-(s.sec||0)*1000;
-      // 跨天学习截断到当天 0:00（避免画到前一天时段）
-      if(todayStr(new Date(startMs))!==tkey) startMs=new Date(tkey+"T00:00:00").getTime();
-      var endD=new Date(endMs), startD=new Date(startMs);
-      var endMin=endD.getHours()*60+endD.getMinutes()+endD.getSeconds()/60;
-      var startMin=startD.getHours()*60+startD.getMinutes()+startD.getSeconds()/60;
-      if(startMin<0) startMin=0; if(endMin>1440) endMin=1440;
-      if(endMin<=startMin) return;
-      var segs=splitDaySegments(startMin,endMin);
+    // 绘制每段学习弧（按片段在当天的起止分钟，跨中午自动分段到内/外圈）
+    sessions.forEach(function(x){
+      var segs=splitDaySegments(x.startMin,x.endMin);
       segs.forEach(function(seg){
         var color=seg.pm?"#48b0a6":"#f4a261";
         var path=seg.pm
@@ -1462,7 +1451,7 @@
           : annularArc(cx,cy,24,36, seg.amStart/720, seg.amEnd/720);
         var realStart=seg.pm?seg.amStart+720:seg.amStart;
         var realEnd=seg.pm?seg.amEnd+720:seg.amEnd;
-        var label=(s.label||"学习")+" "+fmtHM(realStart)+"-"+fmtHM(realEnd);
+        var label=(x.s.label||"学习")+" "+fmtHM(realStart)+"-"+fmtHM(realEnd);
         html+='<path d="'+path+'" fill="'+color+'" stroke="#fffdf3" stroke-width="0.6" opacity="0.9">';
         html+='<title>'+esc(label)+" "+fmtSec(Math.round((realEnd-realStart)*60))+"</title>";
         html+='</path>';
@@ -2797,17 +2786,52 @@
     if(!silent)alert("已记录 "+fmtSec(elapsed)+" 到学习总时长。");
     renderHome();
   }
+  // 计时时段按自然日切分：跨天时每段归属各自那一天（避免整段都算到结束日）
+  // 字段约定：day=归属日，sMs/eMs=该日内真实起止毫秒；老记录无这些字段，按 ts/sec 反推兜底
+  function splitSessionByDay(startMs,endMs){
+    var parts=[];
+    var cur=new Date(startMs); cur.setHours(0,0,0,0);
+    var guard=0;
+    while(cur.getTime()<endMs && guard++<400){
+      var ds=cur.getTime(), de=ds+86400000; // 国内无夏令时，按 24h 推进安全
+      var a=Math.max(startMs,ds), b=Math.min(endMs,de);
+      if(b>a) parts.push({day:todayStr(new Date(ds)),sMs:a,eMs:b,sec:Math.round((b-a)/1000)});
+      cur=new Date(de);
+    }
+    return parts;
+  }
+  function sessDay(s){ return s.day || todayStr(new Date(s.ts||Date.now())); }
+  function sessStart(s){ return typeof s.sMs==="number" ? s.sMs : (s.ts||Date.now())-(s.sec||0)*1000; }
+  function sessEnd(s){ return typeof s.eMs==="number" ? s.eMs : (s.ts||Date.now()); }
+  // 一次性迁移：历史跨天整段记录拆成按天片段并重算，修复跨天时长全记到结束日的问题
+  function migrateCrossDaySessions(){
+    var changed=false, out=[];
+    (S.study.sessions||[]).forEach(function(s){
+      if(typeof s.sMs==="number" && typeof s.eMs==="number"){ out.push(s); return; }
+      var parts=splitSessionByDay(sessStart(s),sessEnd(s));
+      if(parts.length<=1){ out.push(s); return; }
+      changed=true;
+      parts.forEach(function(p,idx){
+        out.push({id:s.id+"_c"+idx,day:p.day,sMs:p.sMs,eMs:p.eMs,ts:p.eMs,sec:p.sec,label:s.label,textId:s.textId});
+      });
+    });
+    if(changed){ S.study.sessions=out; recomputeStudyTotals(); }
+  }
   function recordTimer(sec,label,textId,forceMode){
     sec=Math.floor(sec);
-    S.study.totalSec+=sec;
-    var k=todayStr();
-    S.study.daily[k]=(S.study.daily[k]||0)+sec;
     var m=forceMode||activeTimerMode;
     var tid=textId||((m===activeTimerMode)?activeTimer().pendingTextId:null);
     if(tid===undefined)tid=null;
     var lbl=label||(document.getElementById("twLabel")?document.getElementById("twLabel").value:"专注学习");
     lbl=(m==="thesis"?"【论文】":"【备课】")+lbl;
-    S.study.sessions.push({id:"se"+Date.now()+Math.floor(Math.random()*9000+1000),ts:Date.now(),sec:sec,label:lbl,textId:tid});
+    var endMs=Date.now(), startMs=endMs-sec*1000;
+    var baseId="se"+Date.now()+Math.floor(Math.random()*9000+1000);
+    splitSessionByDay(startMs,endMs).forEach(function(p,idx){
+      S.study.daily[p.day]=(S.study.daily[p.day]||0)+p.sec;
+      S.study.sessions.push({id:baseId+"_"+idx,day:p.day,sMs:p.sMs,eMs:p.eMs,ts:p.eMs,sec:p.sec,label:lbl,textId:tid});
+    });
+    var tt=0; for(var kk in S.study.daily){ tt+=S.study.daily[kk]; }
+    S.study.totalSec=tt;
     if(m===activeTimerMode)activeTimer().pendingTextId=null;
     save();
   }
@@ -2843,13 +2867,15 @@
     if(!S.study)S.study={totalSec:0,daily:{},sessions:[]};
     if(!S.study.daily)S.study.daily={};
     if(!S.study.sessions)S.study.sessions=[];
-    S.study.daily[date]=(S.study.daily[date]||0)+sec;
-    S.study.totalSec=0; for(var k in S.study.daily){ S.study.totalSec+=S.study.daily[k]; } // 与同步合并逻辑一致重算
     var lbl=note? note : "补记学习";
     lbl=(mode==="thesis"?"【论文】":"【备课】")+lbl;
-    var endOfDay=new Date(yr,mo,dy,23,59,59).getTime();
-    var ts=endMs>endOfDay?endOfDay:endMs; // 跨午夜则截断到当天 23:59，保证日历/表盘归属所选日
-    S.study.sessions.push({id:"se"+Date.now()+Math.floor(Math.random()*9000+1000),ts:ts,sec:sec,label:lbl,textId:null});
+    var baseId="se"+Date.now()+Math.floor(Math.random()*9000+1000);
+    // 按自然日拆分：跨午夜的时长分别归到各自那天，不再截断丢弃
+    splitSessionByDay(startMs,endMs).forEach(function(p,idx){
+      S.study.daily[p.day]=(S.study.daily[p.day]||0)+p.sec;
+      S.study.sessions.push({id:baseId+"_"+idx,day:p.day,sMs:p.sMs,eMs:p.eMs,ts:p.eMs,sec:p.sec,label:lbl,textId:null});
+    });
+    S.study.totalSec=0; for(var k in S.study.daily){ S.study.totalSec+=S.study.daily[k]; }
     save();
     closeBackfill();
     renderHome();
@@ -2859,7 +2885,7 @@
   function recomputeStudyTotals(){
     var daily={};
     (S.study.sessions||[]).forEach(function(s){
-      var dk=todayStr(new Date(s.ts||Date.now()));
+      var dk=sessDay(s); // 用片段归属日，而非结束时刻所在日
       daily[dk]=(daily[dk]||0)+(s.sec||0);
     });
     S.study.daily=daily;
@@ -2872,8 +2898,8 @@
     for(var i=0;i<items.length;i++){ if(items[i].id===id){ idx=i; break; } }
     if(idx<0) return;
     var s=items[idx];
-    var d=new Date(s.ts);
-    var ds=todayStr(d)+" "+("0"+d.getHours()).slice(-2)+":"+("0"+d.getMinutes()).slice(-2);
+    var d=new Date(sessStart(s));
+    var ds=sessDay(s)+" "+("0"+d.getHours()).slice(-2)+":"+("0"+d.getMinutes()).slice(-2);
     if(!window.confirm("确定删除这条计时记录吗？\n\n"+esc(s.label||"专注学习")+"\n"+ds+" · "+fmtSec(s.sec)+"\n\n（删除后将从该日总时长与累计中扣除，不可撤销）")) return;
     items.splice(idx,1);
     recomputeStudyTotals();
