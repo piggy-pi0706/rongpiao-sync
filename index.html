@@ -1492,7 +1492,7 @@
     var tkey0=todayStr();
     var thesisSec=0, prepSec=0, thesisCount=0, prepCount=0;
     (S.study.sessions||[]).forEach(function(s){
-      if(todayStr(new Date(s.ts))!==tkey0) return; // 只统计今天
+      if(sessDay(s)!==tkey0) return; // 只统计今天（按片段归属日，跨天片段各归其日）
       if((s.label||"").indexOf("论文")>=0){ thesisSec+=s.sec; thesisCount++; }
       else { prepSec+=s.sec; prepCount++; }
     });
@@ -2815,7 +2815,9 @@
         out.push({id:s.id+"_c"+idx,day:p.day,sMs:p.sMs,eMs:p.eMs,ts:p.eMs,sec:p.sec,label:s.label,textId:s.textId});
       });
     });
-    if(changed){ S.study.sessions=out; recomputeStudyTotals(); }
+    if(changed) S.study.sessions=out;
+    // 始终以 sessions 片段为准重算每日时长，确保「当天学习时长」=「今日备课」+「今日论文」
+    recomputeStudyTotals();
   }
   function recordTimer(sec,label,textId,forceMode){
     sec=Math.floor(sec);
